@@ -23,10 +23,12 @@
 * Implement the smallest solution that fully satisfies the task.
 * Ambiguous shared or external contract: stop and ask in your own session; do not commit a guess.
 * Local implementation ambiguity: make the smallest reversible choice consistent with existing conventions and continue.
+* Before reworking code whose reason is not evident, read its history (`git log -L`); an alternative a Why rejected stays rejected unless new facts reopen it.
+* Docs and comments describe the current system. Change history ("used to", "no longer", "now X instead") belongs in the commit's Why. Do not copy API lists, signatures, or options that code or `--help` already states; point to the source.
 * A check that passed on this tree is not run again until the tree changes. Keep a check's output in a file outside the tree. When a check is red, reproduce the failure with the smallest command; a failure you cannot place in your own diff goes to the main agent.
 * Workers may create checkpoint commits when useful. Before handoff, the worktree must be clean, the card's check green, and the branch must represent one logical change suitable for squashing onto `main`. The tip commit's message becomes the `main` commit message.
 * Final commit subject: `<type>(<scope>): 中文祈使句`.
-* Final commit body: `What / Why`. Small changes fully explained by the subject may omit the body.
+* Final commit body: `What / Why`. Why records what the code cannot show: the card's lasting decisions, rejected alternatives with the reason each lost, and the commit of any decision it reverses. A change to no behavior, contract, module boundary, persisted or config format, toolchain, or test strategy may omit the body.
 * Fresh worktree: install what the project already needs to run those checks (lockfile → `npm ci` / `pnpm i` / equivalent).
 * Start each worker fresh with its task id, the absolute path of its worktree, and the absolute path of the `main` checkout. Everything else it needs belongs on the card; its open questions come back to the main agent, who records the answers on the card.
 * Before each dispatch, check `HERDR_ENV`. If it is `1`, use the herdr skill even if the user did not mention Herdr: create the task worktree, place the Worker in the current tab to the right of the rightmost Worker, and keep the main pane focused. Do not leave the Worker in another workspace, and if Herdr fails, report it and stop — do not switch channels. Keep the Worker pane until `integrate` succeeds, so a red check goes back to the same Worker; success removes the worktree. If `HERDR_ENV` is not `1`, use `git worktree add ../<repo>-task-<n> -b task/<n>-<slug> main`, start the same kind of agent in that directory, and deliver only `task-<n>` (`<repo>` is the current directory).
