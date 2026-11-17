@@ -131,13 +131,13 @@ cp "$src/.workflow/VERSION" .workflow/VERSION.tmp
 
 ### 合并 `AGENTS.md`
 
-模板结构为 `# How we work`，以及模板拥有的 `## Planning`、`## Doing work`、`## Review`、`## Integrate` 四节。宿主自有的其它 `##` 节原样保留。
+模板结构为 `# How We Work`，以及模板拥有的 `## Planning`、`## Execution & Dispatch`、`## Review`、`## Integration` 四节；宿主已有安装中的 `# How we work`、`## Doing work`、`## Integrate` 也视作模板拥有节一并替换。宿主自有的其它 `##` 节原样保留。
 
 - 宿主没有 `AGENTS.md`：复制源树版本。
 - `.workflow/install-preread.tmp` 中 `wasInstalled=true`：用源树替换上述模板拥有的标题节，原样放回宿主其它 `##` 节及其内容；不要用复制 integrate 之后的文件存在性重新判断。
 - 宿主有 `AGENTS.md` 但不是 Loom 安装：使用源树全文，并在末尾追加原文件全文，标题为 `## Existing agent instructions`；不得丢弃旧规则。
 
-不要整文件盲拷宿主 `AGENTS.md`。可用 `python3` 按二级标题切分和合并；合并结果应有 Integrate 节并引用 `.workflow/bin/integrate`。
+不要整文件盲拷宿主 `AGENTS.md`。可用 `python3` 按二级标题切分和合并；合并结果应有 Integration 节并引用 `.workflow/bin/integrate`。
 
 ### Claude 入口与 Backlog 初始化
 
@@ -176,4 +176,4 @@ backlog task list --plain
 
 ## 5. 安装后核验
 
-每次安装完成后核验并汇报：`.workflow/VERSION` 与源版本一致且 `integrate` 可执行；清单是有效 JSON、`version` 与源/目标版本一致、只含第 0 节的 Loom 完整管理文件/链接且与磁盘哈希/链接目标匹配；`AGENTS.md` 含 Integrate 节且引用 `.workflow/bin/integrate`；根 `CLAUDE.md` 首行是 `@AGENTS.md`，`.claude/CLAUDE.md` 首行是 `@../AGENTS.md`；第 0 节列出的 `.claude/skills/*` 是指向 `.agents/skills/` 的预期符号链接；`backlog task list --plain` 能运行。根据预读快照确认宿主 `README.md`、`INSTALL.md`、`skills-lock.json`、业务文件、无关技能和已有任务未被覆盖，`.gitignore` 除两行 Backlog 规则外未变；旧清单清理中因修改、未知归属或类型冲突而保留的文件逐项报告。
+每次安装完成后核验并汇报：`.workflow/VERSION` 与源版本一致且 `integrate` 可执行；清单是有效 JSON、`version` 与源/目标版本一致、只含第 0 节的 Loom 完整管理文件/链接且与磁盘哈希/链接目标匹配；`AGENTS.md` 含 Integration 节且引用 `.workflow/bin/integrate`；根 `CLAUDE.md` 首行是 `@AGENTS.md`，`.claude/CLAUDE.md` 首行是 `@../AGENTS.md`；第 0 节列出的 `.claude/skills/*` 是指向 `.agents/skills/` 的预期符号链接；`backlog task list --plain` 能运行。根据预读快照确认宿主 `README.md`、`INSTALL.md`、`skills-lock.json`、业务文件、无关技能和已有任务未被覆盖，`.gitignore` 除两行 Backlog 规则外未变；旧清单清理中因修改、未知归属或类型冲突而保留的文件逐项报告。

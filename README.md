@@ -130,7 +130,7 @@ flowchart TD
 - **Loom 实践**：
   - **默认在 `main` 直出**：一个逻辑改动、一次即时检查、一个规范 Commit。杜绝简单事情复杂化；
   - **仅在必要时派发 Worktree**：只有当工作**需要多 Agent 并行开发**或**跨越多轮长会话**时，才创建 `task-<n>` 并通过 `git worktree` 派发独立工作树；
-  - **追加不重派**：新需求若改变某个在途任务的产出、或碰到它的区域，就归入那个任务：改卡，交给同一个 Worker 在同一个面板继续；只有与所有在途任务无关、或相关任务已 Done 的工作才新建任务；
+  - **追加不重派**：新需求若改变某个在途任务的产出、或碰到它的区域，就归入那个任务：改卡，交给同一个 Worker 在同一个会话继续；只有与所有在途任务无关、或相关任务已 Done 的工作才新建任务；
   - **最小垂直切片**：派发的 Worker 智能体以极简端到端垂直切片为目标，工作区物理隔离，专注交付，互不干扰。
 
 ### 3. 推断而非发明：极简确定性机械门禁（Infer, Don't Invent）
@@ -161,7 +161,7 @@ flowchart TD
     Grill --> Clarify
 
     Clarify -- 是 / 明确 --> InFlight{属于某个<br/>在途任务?}
-    InFlight -- 是 --> Append["改卡并追加给同一 Worker<br/>同 worktree 同面板"]
+    InFlight -- 是 --> Append["改卡并追加给同一 Worker<br/>同 worktree 同会话"]
     Append --> Worker
     InFlight -- 否 --> ScopeCheck{需要并行 / 跨会话?}
 

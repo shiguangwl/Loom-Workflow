@@ -1,47 +1,47 @@
-# How we work
-* Tasks live in `.backlog/` (Backlog.md CLI; `backlog <cmd> --help`). Cards are local state and stay out of git; only `.backlog/config.yml` is tracked. Chat is not state. Rebuild context from `backlog task list --plain`, `git branch --list 'task/*'`, `git worktree list`.
-* Only the main agent writes Backlog state (`create`, `edit`, status changes), and only from the `main` checkout. Workers only read their card: `BACKLOG_CWD=<main checkout> backlog task <id> --plain`.
-* Branch `task/<n>-<slug>` maps to task `task-<n>`; `<slug>` is a short lowercase kebab-case task summary. One branch, one worktree, one worker per task.
-* On a `task/*` branch you are a worker. The delegated task and Review define your scope; planning, Backlog state, dependencies, and integration belong to the main agent.
-* The human waits on every check, and an agent does not feel the wait: run one only to answer an open question, and pick the cheapest one that can answer it.
+# How We Work
+- Tasks live in `.backlog/` (Backlog.md CLI; `backlog <cmd> --help`). Cards are local state excluded from git; only `.backlog/config.yml` is tracked. Chat is not state—rebuild context from `backlog task list --plain`, `git branch --list 'task/*'`, and `git worktree list`.
+- Only the main agent mutates Backlog state (`create`, `edit`, status changes), and only from the `main` checkout. Workers have read-only access to their card: `BACKLOG_CWD=<main-checkout> backlog task <id> --plain`.
+- Branch `task/<n>-<slug>` maps 1:1 to `task-<n>` (`<slug>` is a short lowercase kebab-case summary), with one branch, one worktree, and one worker per task.
+- On a `task/*` branch, you are a worker. Your delegated card and explicit review requests define your scope; planning, Backlog state, dependencies, and integration belong to the main agent.
+- Humans wait on every check; agents do not feel the wait. Run a check only to answer an open question, and always pick the cheapest check that can answer it.
 
 ## Planning
-* If product direction, technical direction, or an important shared contract is still open, run the `grilling` skill first.
-* Default to working on `main`. Create a task only when work runs in parallel or will outlive this session.
-* While tasks are in flight, route every new request before creating anything: if it changes what an in-flight task should produce, or touches that task's area, it belongs to that task. Update the card (goal, decisions, acceptance criteria) and re-prompt the same worker in its pane; it re-reads the card. Only work independent of every in-flight task, or arriving after the related task is Done, becomes a new task.
-* A task description holds Goal, Decisions with why, Out of scope, acceptance criteria, and the check that `integrate` will run.
-* Slow suites (end-to-end, real devices, measurements) run only when the card names them, with a run count. What the human can judge at a glance is theirs to judge: when the work lands, say what to look at.
-* Split only where parts can proceed independently; never just to make pieces smaller. Prefer demoable end-to-end vertical slices.
-* Related tasks may share a parent epic:
+- If product direction, technical direction, or a key shared contract is open, run the `grilling` skill first.
+- Work directly on `main` by default. Create a task only when work can proceed in parallel or will outlive the current session.
+- While tasks are in flight, route every new request before creating anything: if it alters an active task's deliverable or touches its owned area, update that card (goal, decisions, acceptance criteria) and re-prompt the existing worker so it re-reads the card. Create a new task only for work independent of all in-flight tasks or arriving after related tasks are Done.
+- Every task card must specify: **Goal**, **Decisions (with why)**, **Out of scope**, **Acceptance criteria**, and the **Check** that `integrate` will execute.
+- Run slow suites (E2E, real devices, benchmarks) only when explicitly named on the card with a run count. Leave visual or at-a-glance judgments to the human—when work lands, state clearly what to inspect.
+- Split tasks only where parts can advance independently, never merely to make pieces smaller. Prefer demoable end-to-end vertical slices.
+- Group related tasks under a parent epic when helpful:
   `backlog task create "<title>" [-p <epic-id>] --ac "<criterion>" --dep <task-ids>`
-* Foundation work that defines shared contracts or enables parallel work is done on `main` first.
-* Dispatch only tasks whose dependencies are Done, with at most 5 workers running concurrently. Product decisions and irreversible trade-offs go to the human.
+- Complete foundational work that defines shared contracts or unblocks parallel streams on `main` first.
+- Dispatch at most 5 concurrent workers, and only for tasks whose dependencies are Done. Escalate product decisions and irreversible trade-offs to the human.
 
-## Doing work
-* Main agent: work on `main` by default, one logical commit per complete change, with checks proportional to risk.
-* Delegated task: work only in its worktree on `task/<n>-<slug>`. Never modify `.backlog/`, another branch, or another in-flight task's owned area without an explicit contract change.
-* Implement the smallest solution that fully satisfies the task.
-* Ambiguous shared or external contract: stop and ask in your own session; do not commit a guess.
-* Local implementation ambiguity: make the smallest reversible choice consistent with existing conventions and continue.
-* Before reworking code whose reason is not evident, read its history (`git log -L`); an alternative a Why rejected stays rejected unless new facts reopen it.
-* Docs and comments describe the current system. Change history ("used to", "no longer", "now X instead") belongs in the commit's Why. Do not copy API lists, signatures, or options that code or `--help` already states; point to the source.
-* A check that passed on this tree is not run again until the tree changes. Keep a check's output in a file outside the tree. When a check is red, reproduce the failure with the smallest command; a failure you cannot place in your own diff goes to the main agent.
-* Workers may create checkpoint commits when useful. Before handoff, the worktree must be clean, the card's check green, and the branch must represent one logical change suitable for squashing onto `main`. The tip commit's message becomes the `main` commit message.
-* Final commit subject: `<type>(<scope>): 中文祈使句`.
-* Final commit body: `What / Why`. Why records what the code cannot show: the card's lasting decisions, rejected alternatives with the reason each lost, and the commit of any decision it reverses. A change to no behavior, contract, module boundary, persisted or config format, toolchain, or test strategy may omit the body.
-* Fresh worktree: install what the project already needs to run those checks (lockfile → `npm ci` / `pnpm i` / equivalent).
-* Start each worker fresh with its task id, the absolute path of its worktree, and the absolute path of the `main` checkout. Everything else it needs belongs on the card; its open questions come back to the main agent, who records the answers on the card.
-* Before each dispatch, check `HERDR_ENV`. If it is `1`, use the herdr skill even if the user did not mention Herdr: create the task worktree, place the Worker in the current tab to the right of the rightmost Worker, and keep the main pane focused. Do not leave the Worker in another workspace, and if Herdr fails, report it and stop — do not switch channels. Keep the Worker pane until `integrate` succeeds, so a red check goes back to the same Worker; success removes the worktree. If `HERDR_ENV` is not `1`, use `git worktree add ../<repo>-task-<n> -b task/<n>-<slug> main`, start the same kind of agent in that directory, and deliver only `task-<n>` (`<repo>` is the current directory).
+## Execution & Dispatch
+- **Main agent**: Work on `main` by default with one logical commit per complete change and checks proportional to risk.
+- **Worker**: Work strictly inside your assigned worktree on `task/<n>-<slug>`. Never touch `.backlog/`, other branches, or another active task's area without an explicit contract change—if a contract change is required, stop and escalate to the main agent.
+- Implement the smallest solution that fully satisfies the card.
+- **Ambiguity**: If a shared or external contract is ambiguous, stop and ask in your session—never commit a guess. If a local implementation detail is ambiguous, make the smallest reversible choice consistent with existing conventions and proceed.
+- Before refactoring code whose rationale is unclear, inspect its history (`git log -L`). Previously rejected alternatives stay rejected unless new facts reopen them.
+- Docs and comments describe the current system only. Change history ("used to", "now X instead") belongs in the commit's `Why`. Point to source code or `--help` instead of duplicating API lists, signatures, or flags.
+- Do not re-run a check that already passed on an unchanged tree. Write check outputs outside the worktree. On a red check, reproduce with the minimal failing command; escalate failures outside your diff to the main agent.
+- **Commits**: Workers may create checkpoint commits, but before handoff the worktree must be clean, the card's check green, and the branch structured as a single logical change ready to squash onto `main` (the tip commit message becomes the `main` commit message):
+  - **Subject**: `<type>(<scope>): 中文祈使句`
+  - **Body**: `What / Why` — record lasting decisions, rejected alternatives with reasons, and the commit hash of any reversed decision. Omit the body only when behavior, contracts, module boundaries, persisted/config formats, toolchains, and test strategies are all unchanged.
+- **Fresh worktree**: Bootstrap dependencies required for checks using the project's lockfile and local caches (`npm ci` / `pnpm i` / equivalent).
+- **Dispatch & Handoff**:
+  - Create an isolated worktree from `main` at `../<repo>-task-<n>` on branch `task/<n>-<slug>` (`<repo>` is the current directory name).
+  - Start each worker fresh with three inputs only: its `task-<n>` ID, the absolute path to its worktree, and the absolute path to the `main` checkout. Everything else belongs on the card; route worker questions back to the main agent to record on the card.
+  - Adapt dispatch to the active harness: use native multi-session, pane, or sub-agent orchestration (e.g., terminal pane managers, multi-thread GUIs, or CLI agent runners) when available to launch the worker in its worktree while keeping the main control session focused. If the harness cannot spawn workers directly, create the worktree and output the exact launch command and handoff payload for the user or external runner.
+  - Keep the worker session alive until `integrate` succeeds so failed checks route straight back to the same worker; clean up the session upon successful integration.
 
 ## Review
-* Separate code review requires an explicit user request; users may invoke `review-changes`. Normal implementation verification and acceptance checks still apply.
+- Separate code review requires an explicit user request (e.g., `review-changes`). Standard implementation verification and acceptance checks always apply.
 
-## Integrate
-* `integrate` runs the card's check on the merged tree. Infer it from the repo when writing the card (`package.json` / Makefile / `justfile` / CI / `pyproject.toml` / `Cargo.toml` / `go.mod`): the narrowest existing command(s) that cover what the task changes, the `check` or `ci` script when it crosses modules. Do not invent a check the project does not have. Do not ask the human to configure it first.
-* Use `.workflow/bin/integrate <n> -- <command> [args...]`, separating additional commands with `--next-check` (e.g. `-- npm test --next-check npm run build`). Commands run directly without shell parsing; do not join them with `&&` or `;`, or quote an entire command into one argument. A command's own `--` is preserved. Where scripts are not directly executable, prefix the invocation with `python`. If the repo has no quality command, `.workflow/bin/integrate <n>` and say so.
-* It refuses anything it cannot merge safely: dirty `main`, uncommitted worker changes, worker edits to `.backlog/config.yml`, dependency violations, conflicts, inconsistent task/worktree state, or failed check.
-* Worker checkpoint commits may be squashed; `main` receives one logical task commit.
-* On success it validates the merged tree, squash-merges the task, marks `task-<n>` Done, moves its card to `.backlog/completed/`, and removes the worktree and branch.
-* Any failure leaves `main` unchanged.
-* Follow `integrate` errors instead of bypassing its guardrails.
-* Conventions enter this file only when the human explicitly adopts them.
+## Integration
+- `integrate` runs the card's check on the merged tree. Infer the narrowest existing command(s) covering the changed scope from repo configs (`package.json`, `Makefile`, `justfile`, CI, `pyproject.toml`, `Cargo.toml`, `go.mod`), or `check`/`ci` when crossing modules. Never invent commands or ask the human to configure them first.
+- Invoke `.workflow/bin/integrate <n> -- <command> [args...]`, separating multiple commands with `--next-check` (e.g., `-- npm test --next-check npm run build`). Commands execute directly without a shell—never join them with `&&`/`;` or quote an entire command into one argument. Prefix non-executable scripts with `python`. If the repo has no check command, run `.workflow/bin/integrate <n>` and note it.
+- `integrate` aborts and leaves `main` untouched on any safety violation: dirty `main`, uncommitted worker changes, edits to `.backlog/config.yml`, unmet dependencies, merge conflicts, state/worktree mismatches, or failed checks.
+- On success, `integrate` squash-merges onto `main`, marks `task-<n>` Done, moves its card to `.backlog/completed/`, and removes the worktree and branch.
+- Resolve `integrate` errors directly—never bypass its guardrails.
+- Update this file with new conventions only when explicitly adopted by the human.
