@@ -1,6 +1,6 @@
 # 安装与更新工作流
 
-本文件由编码 agent 执行。用户给出本仓库的地址或本地路径，说「安装」或「更新」工作流，都按下面同一流程做。安装完成后，宿主只得到工作流运行所需的文件和 `.workflow/installed-files.json`；本文件、`README.md`、`skills-lock.json` 是 Loom 源仓库的开发资产，不复制到宿主。
+本文件由编码 agent 执行。用户给出本仓库的地址或本地路径，说「安装」或「更新」工作流，都按下面同一流程做。安装完成后，宿主只得到工作流运行所需的文件和 `.workflow/installed-files.json`；本文件、`README.md`、`skills-lock.json`、`extras/` 是 Loom 源仓库资产，不复制到宿主。
 
 - 装完即可用，不要让用户再填配置。未要求提交就不要提交。
 - 只写本节列出的运行文件，或按规则合并的共享文件；不改宿主业务代码、测试、锁文件和任务；`.gitignore` 只追加 Backlog 忽略规则。
@@ -38,7 +38,7 @@ CLAUDE.md
 .gitignore                           # 只追加缺失的 Backlog 规则
 ```
 
-安装绝不复制或覆盖宿主的 `INSTALL.md`、`README.md`、`skills-lock.json`。源仓库仍保留这些文件，供下一次安装时读取。任务卡是本机状态，不进 git：宿主 `.gitignore` 只追加下面两行中缺失的行，不加其它规则。
+安装绝不复制或覆盖宿主的 `INSTALL.md`、`README.md`、`skills-lock.json` 或 `extras/`。源仓库仍保留这些文件，供下一次安装时读取。任务卡是本机状态，不进 git：宿主 `.gitignore` 只追加下面两行中缺失的行，不加其它规则。
 
 ```
 .backlog/*
@@ -85,7 +85,7 @@ test "$src" != "$dest" || { echo '源目录不能是宿主目录' >&2; exit 1; }
 在任何写入前完成以下预读：
 
 1. 判断宿主是否已有 Loom 安装：`wasInstalled` 为复制前 `test -e .workflow/bin/integrate` 的结果；没有则是新装。后续合并 `AGENTS.md` 必须读预读文件里的值，不能在复制 integrate 后重新判断。
-2. 若已有安装且宿主版本、清单 `version` 与源版本三者相同，`.workflow/installed-files.json` 是有效的 `schemaVersion=1` 清单，且清单内每个路径的当前 `sha256` 或 `linkTarget` 仍匹配，则报告已是最新并结束，不写任何文件。
+2. 若已有安装且宿主版本、清单 `version` 与源版本三者相同，`.workflow/installed-files.json` 是有效的 `schemaVersion=1` 清单，且清单内每个路径的当前 `sha256` 或 `linkTarget` 仍匹配，则不改写任何宿主文件，只按第 5 节检测本机可选配置后，若源是 URL 再执行 `rm -rf "${TMPDIR:-/tmp}/loom-install-src"` 并报告已是最新。
 3. 若已有安装但版本不同、没有清单、清单损坏，或清单与磁盘不一致，则继续更新。**同版本缺清单或文件对不上也必须补齐，不能直接跳过。**更新已有安装时，先确认宿主工作区干净；脏则列出文件并停止。新装不改宿主已有业务文件。
 4. 读取并暂存宿主原有的 `AGENTS.md`、根 `CLAUDE.md`、`.claude/CLAUDE.md` 内容，之后才能覆盖/合并。
 5. 读取并解析宿主旧 `.workflow/installed-files.json`。只有顶层 `schemaVersion=1`、`version` 是字符串、`files` 是对象，且每个路径都是安全的相对路径、每条记录恰好是 `sha256` 或 `linkTarget` 之一，**并且每个路径都属于第 0 节 Loom 完整管理的清理域**时，才把它作为清理授权。清理域包括 `.workflow/VERSION`、`.workflow/bin/integrate`、第 0 节指定 `.agents/skills/<skill>/` 路径下的任意历史单文件/链接，以及对应的固定 `.claude/skills/*` 链接；共享入口、Backlog 任务、锁文件、README 和其它宿主路径即使出现在格式有效的清单中也使整份清单失效。否则视为无有效清单，保留原文件并汇报。
@@ -172,8 +172,25 @@ python3 -m json.tool .workflow/installed-files.json >/dev/null
 backlog task list --plain
 ```
 
-源是 URL 时，验证通过后 `rm -rf "${TMPDIR:-/tmp}/loom-install-src"`；本地路径不删。然后汇报源版本（更新时写“旧版本 → 新版本”）、实际更新的运行文件、清理时保留的修改/未知文件，以及未提交状态。不要汇报或写入源 URL。
+## 5. 本机 Worktree CoW 缓存复用（仅支持的未配置系统）
 
-## 5. 安装后核验
+宿主文件落盘验证通过（或第 1 节判定“已是最新”）且尚未删除临时源目录前，运行源仓库里的只读检测脚本：
 
-每次安装完成后核验并汇报：`.workflow/VERSION` 与源版本一致且 `integrate` 可执行；清单是有效 JSON、`version` 与源/目标版本一致、只含第 0 节的 Loom 完整管理文件/链接且与磁盘哈希/链接目标匹配；`AGENTS.md` 含 Integration 节且引用 `.workflow/bin/integrate`；根 `CLAUDE.md` 首行是 `@AGENTS.md`，`.claude/CLAUDE.md` 首行是 `@../AGENTS.md`；第 0 节列出的 `.claude/skills/*` 是指向 `.agents/skills/` 的预期符号链接；`backlog task list --plain` 能运行。根据预读快照确认宿主 `README.md`、`INSTALL.md`、`skills-lock.json`、业务文件、无关技能和已有任务未被覆盖，`.gitignore` 除两行 Backlog 规则外未变；旧清单清理中因修改、未知归属或类型冲突而保留的文件逐项报告。
+```bash
+sh "$src/extras/worktree-cow/install.sh" --check "$dest"
+```
+
+根据输出中的 `status` 决定是否询问（非 `eligible` 一律静默跳过，不询问用户也不写任何文件）：
+
+- `status=eligible`（仅当系统支持 CoW——macOS APFS 或 Linux Btrfs/XFS reflink——且本机既未安装过该垫片也未记录拒绝标记时触发）：
+  询问用户是否在本机启用「`git worktree add` 无感知 CoW 缓存复用」（仅安装到用户目录 `~/.local/` 与 `~/.config/git-worktree-cow/`，不修改当前宿主项目文件）。
+  - 用户确认启用：执行 `sh "$src/extras/worktree-cow/install.sh" --install "$dest"`（必要时自动补全 `~/.zshenv`/`~/.zprofile` 或 `~/.profile` 的用户级 `PATH`）。
+  - 用户拒绝：执行 `sh "$src/extras/worktree-cow/install.sh" --decline` 记录拒绝标记，后续接其他项目时不再重复询问。
+  - 若处于非交互/无人值守环境无法询问用户，直接跳过，不擅自更改用户全局环境。
+- `status=already_configured` / `status=declined` / `status=unsupported`：静默跳过。
+
+## 6. 清理源目录与安装后核验
+
+源是 URL 时，第 5 节完成后执行 `rm -rf "${TMPDIR:-/tmp}/loom-install-src"`；本地路径不删。
+
+每次安装完成后核验并汇报：源版本（更新时写“旧版本 → 新版本”）、实际更新的运行文件、未提交状态（不汇报或写入源 URL）；`.workflow/VERSION` 与源版本一致且 `integrate` 可执行；清单是有效 JSON、`version` 与源/目标版本一致、只含第 0 节的 Loom 完整管理文件/链接且与磁盘哈希/链接目标匹配；`AGENTS.md` 含 Integration 节且引用 `.workflow/bin/integrate`；根 `CLAUDE.md` 首行是 `@AGENTS.md`，`.claude/CLAUDE.md` 首行是 `@../AGENTS.md`；第 0 节列出的 `.claude/skills/*` 是指向 `.agents/skills/` 的预期符号链接；`backlog task list --plain` 能运行；以及本机 Worktree CoW 的检测/配置结果。根据预读快照确认宿主 `README.md`、`INSTALL.md`、`skills-lock.json`、`extras/`、业务文件、无关技能和已有任务未被覆盖，`.gitignore` 除两行 Backlog 规则外未变；旧清单清理中因修改、未知归属或类型冲突而保留的文件逐项报告。

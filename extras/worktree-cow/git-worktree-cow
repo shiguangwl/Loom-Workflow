@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""Transparent CoW cache cloner invoked after `git worktree add` (macOS APFS & Linux reflink)."""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import fnmatch
+import json
+import os
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+CLONE_NOFOLLOW = 0x0001
+ATTR_BIT_MAP_COUNT = 5
+ATTR_VOL_INFO = 0x80000000
+ATTR_VOL_CAPABILITIES = 0x00020000
+VOL_CAP_INT_CLONE = 0x00010000
+
+DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
+    "behavior": {
+        "quiet": False,
+        "copy_env_cross_volume": True,
+        "cross_volume_env_max_bytes": 1048576,
+        "sanitize_symlinks": True,
+        "log_file": "~/.local/state/git-worktree-cow/events.log",
+    },
+    "match": {
+        "cache_names": [
+            "node_modules", ".pnpm-store", "bower_components", "Pods", "vendor",
+            "target", "dist", "build", "out", ".next", ".nuxt", ".output",
+            ".svelte-kit", ".astro", ".turbo", ".parcel-cache", ".vite",
+            ".angular", ".expo", ".webpack", ".rollup.cache", ".cache",
+            ".eslintcache", ".stylelintcache", ".prettiercache", "*.tsbuildinfo",
+        ],
+        "cache_subpaths": [
+            ".husky/_", ".yarn/cache", ".yarn/unplugged", ".yarn/install-state.gz",
+        ],
+        "env_include": [".env", ".env.*", ".dev.vars"],
+        "env_exclude": [
+            ".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults",
+        ],
+    },
+    "safety": {
+        "deny_names": [
+            ".git", ".hg", ".svn", ".jj", ".backlog", ".DS_Store", "Thumbs.db",
+            ".venv", "venv", ".virtualenv", "virtualenv", "env", ".conda", "conda-env",
+            "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox",
+            "cmake-build-*", "CMakeFiles", "CMakeCache.txt", "meson-info", "meson-private",
+            ".cxx", ".build", "DerivedData", ".swiftpm", ".gradle", ".direnv",
+            ".idea", ".vscode", ".vagrant", ".playwright-mcp", "tmp", "temp", "logs",
+            "*.log", "*.pid", "*.sock",
+        ],
+        "danger_markers": [
+            "CMakeCache.txt", "CMakeFiles", "meson-info", "meson-private",
+            "build.ninja", ".ninja_deps", ".ninja_log", "config.status",
+            "autom4te.cache", "pyvenv.cfg", "conda-meta", "workspace-state.json", ".git",
+        ],
+    },
+}
+
+NOTABLE_SKIP_NAMES = {
+    ".venv", "venv", ".virtualenv", "virtualenv", "env", ".conda", "conda-env",
+    ".build", "DerivedData", ".gradle", ".direnv", ".cxx", "CMakeFiles", "CMakeCache.txt",
+    "meson-info", "meson-private",
+}
+
+
+class _AttrList(ctypes.Structure):
+    _fields_ = [
+        ("bitmapcount", ctypes.c_ushort),
+        ("reserved", ctypes.c_ushort),
+        ("commonattr", ctypes.c_uint32),
+        ("volattr", ctypes.c_uint32),
+        ("dirattr", ctypes.c_uint32),
+        ("fileattr", ctypes.c_uint32),
+        ("forkattr", ctypes.c_uint32),
+    ]
+
+
+_DARWIN_LIBC = None
+if sys.platform == "darwin":
+    _DARWIN_LIBC = ctypes.CDLL("libc.dylib", use_errno=True)
+    _DARWIN_LIBC.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    _DARWIN_LIBC.clonefile.restype = ctypes.c_int
+    _DARWIN_LIBC.getattrlist.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(_AttrList),
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_ulong,
+    ]
+    _DARWIN_LIBC.getattrlist.restype = ctypes.c_int
+
+
+@dataclass
+class Config:
+    quiet: bool
+    copy_env_cross_volume: bool
+    cross_volume_env_max_bytes: int
+    sanitize_symlinks: bool
+    log_file: str
+    cache_names: List[str]
+    cache_subpaths: List[str]
+    env_include: List[str]
+    env_exclude: List[str]
+    deny_names: List[str]
+    danger_markers: Set[str]
+
+
+@dataclass
+class ParsedInvocation:
+    is_worktree_add: bool = False
+    is_help: bool = False
+    quiet: bool = False
+    no_checkout: bool = False
+    is_orphan: bool = False
+    dst_arg: Optional[str] = None
+    effective_cwd: str = field(default_factory=os.getcwd)
+    raw_git_dir: Optional[str] = None
+    raw_work_tree: Optional[str] = None
+    git_dir_from_cli: bool = False
+    work_tree_from_cli: bool = False
+
+
+def _config_candidates() -> List[str]:
+    explicit = os.environ.get("GIT_WORKTREE_COW_CONFIG")
+    if explicit:
+        return [os.path.expanduser(explicit)]
+    cfg_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    base = os.path.join(cfg_root, "git-worktree-cow")
+    return [os.path.join(base, "config.json"), os.path.join(base, "config.toml")]
+
+
+def _read_config_file(path: str) -> Dict[str, Any]:
+    if path.endswith(".toml"):
+        import tomllib  # Python 3.11+ only; config.json is primary portable format
+        with open(path, "rb") as fh:
+            return tomllib.load(fh)
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("top-level config must be an object")
+    return data
+
+
+def load_config() -> Config:
+    merged: Dict[str, Dict[str, Any]] = {sec: dict(vals) for sec, vals in DEFAULT_CONFIG.items()}
+    for cfg_path in _config_candidates():
+        if not os.path.isfile(cfg_path):
+            continue
+        try:
+            user_cfg = _read_config_file(cfg_path)
+            for sec in merged:
+                if isinstance(user_cfg.get(sec), dict):
+                    merged[sec].update(user_cfg[sec])
+            break
+        except Exception as exc:
+            print(f"[git-worktree-cow] warning: invalid config {cfg_path}: {exc}", file=sys.stderr)
+            break
+
+    b = merged["behavior"]
+    m = merged["match"]
+    s = merged["safety"]
+    return Config(
+        quiet=bool(b["quiet"]) or os.environ.get("GIT_WORKTREE_COW_QUIET") == "1",
+        copy_env_cross_volume=bool(b["copy_env_cross_volume"]),
+        cross_volume_env_max_bytes=int(b["cross_volume_env_max_bytes"]),
+        sanitize_symlinks=bool(b["sanitize_symlinks"]),
+        log_file=os.path.expanduser(str(b["log_file"])) if b["log_file"] else "",
+        cache_names=list(m["cache_names"]),
+        cache_subpaths=[p.strip("/") for p in m["cache_subpaths"]],
+        env_include=list(m["env_include"]),
+        env_exclude=list(m["env_exclude"]),
+        deny_names=list(s["deny_names"]),
+        danger_markers=set(s["danger_markers"]),
+    )
+
+
+def parse_git_invocation(argv: List[str]) -> ParsedInvocation:
+    parsed = ParsedInvocation(
+        raw_git_dir=os.environ.get("GIT_DIR"),
+        raw_work_tree=os.environ.get("GIT_WORK_TREE"),
+    )
+    cwd = os.getcwd()
+    i = 0
+    n = len(argv)
+    cmd: Optional[str] = None
+
+    while i < n:
+        arg = argv[i]
+        if arg in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"):
+            if i + 1 >= n:
+                return parsed
+            val = argv[i + 1]
+            if arg == "-C" and val:
+                cwd = os.path.normpath(os.path.join(cwd, val))
+            elif arg == "--git-dir":
+                parsed.raw_git_dir = val
+                parsed.git_dir_from_cli = True
+            elif arg == "--work-tree":
+                parsed.raw_work_tree = val
+                parsed.work_tree_from_cli = True
+            i += 2
+            continue
+        if arg.startswith("--git-dir="):
+            parsed.raw_git_dir = arg.split("=", 1)[1]
+            parsed.git_dir_from_cli = True
+            i += 1
+            continue
+        if arg.startswith("--work-tree="):
+            parsed.raw_work_tree = arg.split("=", 1)[1]
+            parsed.work_tree_from_cli = True
+            i += 1
+            continue
+        if arg.startswith(("--namespace=", "--config-env=", "--exec-path=")):
+            i += 1
+            continue
+        if arg in (
+            "-p", "--paginate", "-P", "--no-pager", "--no-replace-objects",
+            "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--bare",
+            "--exec-path", "--literal-pathspecs", "--glob-pathspecs",
+            "--noglob-pathspecs", "--icase-pathspecs", "--no-literal-pathspecs",
+        ):
+            i += 1
+            continue
+        if arg in ("-v", "--version", "-h", "--help", "--html-path", "--man-path", "--info-path"):
+            parsed.is_help = True
+            return parsed
+        if arg.startswith("-"):
+            return parsed
+        cmd = arg
+        i += 1
+        break
+
+    parsed.effective_cwd = cwd
+    if cmd != "worktree" or i >= n:
+        return parsed
+
+    while i < n:
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            parsed.is_help = True
+            return parsed
+        if arg.startswith("-") or arg != "add":
+            return parsed
+        i += 1
+        break
+    else:
+        return parsed
+
+    parsed.is_worktree_add = True
+    after_dd = False
+    while i < n:
+        arg = argv[i]
+        if not after_dd and arg == "--":
+            after_dd = True
+            i += 1
+            continue
+        if not after_dd and arg in ("-h", "--help"):
+            parsed.is_help = True
+            return parsed
+        if not after_dd and arg in ("-b", "-B", "--reason"):
+            i += 2
+            continue
+        if not after_dd and arg.startswith("--reason="):
+            i += 1
+            continue
+        if not after_dd and arg == "--no-checkout":
+            parsed.no_checkout = True
+            i += 1
+            continue
+        if not after_dd and arg == "--orphan":
+            parsed.is_orphan = True
+            i += 1
+            continue
+        if not after_dd and arg == "--quiet":
+            parsed.quiet = True
+            i += 1
+            continue
+        if not after_dd and arg.startswith("--"):
+            i += 1
+            continue
+        if not after_dd and arg.startswith("-") and arg != "-":
+            if "q" in arg[1:]:
+                parsed.quiet = True
+            if len(arg) == 2 and arg[1] in ("b", "B"):
+                i += 2
+                continue
+            if len(arg) > 2 and arg[1] not in ("b", "B") and arg[-1] in ("b", "B"):
+                i += 2
+                continue
+            i += 1
+            continue
+        if parsed.dst_arg is None:
+            parsed.dst_arg = arg
+        i += 1
+
+    return parsed
+
+
+def _git_env(extra: Optional[Dict[str, Optional[str]]] = None) -> Dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_WORKTREE_COW_INTERNAL"] = "1"
+    if extra:
+        for k, v in extra.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+    return env
+
+
+def _run_git(real_git: str, args: List[str], cwd: str, env: Dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [real_git, "-C", cwd, *args],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _first_non_bare_worktree(porcelain_z: bytes, exclude: str) -> Optional[str]:
+    cur_path: Optional[str] = None
+    is_bare = False
+    for token_b in porcelain_z.split(b"\0"):
+        if not token_b:
+            if cur_path and not is_bare:
+                rp = os.path.realpath(cur_path)
+                if rp != exclude and os.path.isdir(rp):
+                    return rp
+            cur_path = None
+            is_bare = False
+            continue
+        token = token_b.decode(errors="surrogateescape")
+        if token.startswith("worktree "):
+            cur_path = token[len("worktree "):]
+        elif token == "bare":
+            is_bare = True
+    return None
+
+
+def resolve_worktrees(real_git: str, parsed: ParsedInvocation) -> Optional[Tuple[str, str]]:
+    if not parsed.dst_arg:
+        return None
+    dst_candidate = os.path.normpath(os.path.join(parsed.effective_cwd, parsed.dst_arg))
+    if not os.path.isdir(dst_candidate):
+        return None
+
+    clean_env = _git_env({"GIT_DIR": None, "GIT_WORK_TREE": None})
+    dst_res = _run_git(real_git, ["rev-parse", "--show-toplevel"], dst_candidate, clean_env)
+    if dst_res.returncode != 0:
+        return None
+    dst_real = os.path.realpath(dst_res.stdout.decode(errors="surrogateescape").strip())
+
+    src_overrides: Dict[str, Optional[str]] = {}
+    if parsed.raw_git_dir:
+        base = parsed.effective_cwd if parsed.git_dir_from_cli else os.getcwd()
+        src_overrides["GIT_DIR"] = os.path.normpath(os.path.join(base, parsed.raw_git_dir))
+    if parsed.raw_work_tree:
+        base = parsed.effective_cwd if parsed.work_tree_from_cli else os.getcwd()
+        src_overrides["GIT_WORK_TREE"] = os.path.normpath(os.path.join(base, parsed.raw_work_tree))
+    src_env = _git_env(src_overrides)
+
+    src_real: Optional[str] = None
+    inside = _run_git(real_git, ["rev-parse", "--is-inside-work-tree"], parsed.effective_cwd, src_env)
+    if inside.returncode == 0 and inside.stdout.strip() == b"true":
+        top = _run_git(real_git, ["rev-parse", "--show-toplevel"], parsed.effective_cwd, src_env)
+        if top.returncode == 0:
+            src_real = os.path.realpath(top.stdout.decode(errors="surrogateescape").strip())
+    else:
+        wt_list = _run_git(real_git, ["worktree", "list", "--porcelain", "-z"], parsed.effective_cwd, src_env)
+        if wt_list.returncode == 0:
+            src_real = _first_non_bare_worktree(wt_list.stdout, exclude=dst_real)
+
+    if not src_real or src_real == dst_real or not os.path.isdir(src_real) or not os.path.isdir(dst_real):
+        return None
+    return src_real, dst_real
+
+
+def _darwin_supports_clonefile(path: str) -> bool:
+    if _DARWIN_LIBC is None:
+        return False
+    al = _AttrList()
+    al.bitmapcount = ATTR_BIT_MAP_COUNT
+    al.volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES
+    buf = ctypes.create_string_buffer(128)
+    rc = _DARWIN_LIBC.getattrlist(os.fsencode(path), ctypes.byref(al), buf, len(buf), 0)
+    if rc != 0:
+        return False
+    _, _, cap1, _, _, _, val1, _, _ = struct.unpack("=9I", buf.raw[:36])
+    return bool((cap1 & VOL_CAP_INT_CLONE) and (val1 & VOL_CAP_INT_CLONE))
+
+
+def _linux_supports_reflink(dst_dir: str) -> bool:
+    try:
+        with tempfile.TemporaryDirectory(dir=dst_dir, prefix=".cow-probe-") as tmpdir:
+            src_f = os.path.join(tmpdir, "a")
+            dst_f = os.path.join(tmpdir, "b")
+            with open(src_f, "wb") as fh:
+                fh.write(b"x")
+            res = subprocess.run(
+                ["cp", "--reflink=always", src_f, dst_f],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return res.returncode == 0
+    except OSError:
+        return False
+
+
+def can_cow_between(src_real: str, dst_real: str) -> bool:
+    try:
+        if os.stat(src_real).st_dev != os.stat(dst_real).st_dev:
+            return False
+    except OSError:
+        return False
+    if sys.platform == "darwin":
+        return _darwin_supports_clonefile(src_real) and _darwin_supports_clonefile(dst_real)
+    if sys.platform.startswith("linux"):
+        return _linux_supports_reflink(dst_real)
+    return False
+
+
+def matches_any(name: str, patterns: List[str]) -> bool:
+    return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
+
+
+def is_notable_skip(name: str) -> bool:
+    return name in NOTABLE_SKIP_NAMES or fnmatch.fnmatchcase(name, "cmake-build-*")
+
+
+def detect_danger_marker(dir_path: str, markers: Set[str]) -> Optional[str]:
+    """Detect absolute-path build/venv markers at depth 0 or 1 inside candidate dir."""
+    try:
+        with os.scandir(dir_path) as top:
+            subdirs: List[str] = []
+            for entry in top:
+                if entry.name in markers:
+                    return entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    subdirs.append(entry.path)
+            for sub in subdirs:
+                if os.path.basename(sub) in ("bin", "Scripts"):
+                    act = os.path.join(sub, "activate")
+                    if os.path.isfile(act):
+                        try:
+                            with open(act, "rb") as fh:
+                                if b"VIRTUAL_ENV" in fh.read(4096):
+                                    return "virtualenv"
+                        except OSError:
+                            pass
+                try:
+                    with os.scandir(sub) as inner:
+                        for entry in inner:
+                            if entry.name in markers:
+                                return entry.name
+                except OSError:
+                    pass
+    except OSError:
+        return "unreadable"
+    return None
+
+
+def git_ls_others(real_git: str, src_real: str, ignored: bool) -> List[str]:
+    args = ["ls-files", "-z", "--others", "--exclude-standard", "--directory"]
+    if ignored:
+        args.append("--ignored")
+    res = _run_git(real_git, args, src_real, _git_env({"GIT_DIR": None, "GIT_WORK_TREE": None}))
+    if res.returncode != 0:
+        return []
+    out: List[str] = []
+    for raw in res.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = raw.decode(errors="surrogateescape").rstrip("/")
+        if rel:
+            out.append(rel)
+    return out
+
+
+def tracked_subpaths(real_git: str, src_real: str, rels: List[str]) -> Set[str]:
+    if not rels:
+        return set()
+    res = _run_git(
+        real_git,
+        ["ls-files", "-z", "--", *rels],
+        src_real,
+        _git_env({"GIT_DIR": None, "GIT_WORK_TREE": None}),
+    )
+    if res.returncode != 0:
+        return set(rels)
+    return {b.decode(errors="surrogateescape") for b in res.stdout.split(b"\0") if b}
+
+
+def _is_within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + os.sep)
+
+
+def _safe_symlink_target(
+    link_dir: str, dst_link_dir: str, raw_target: str, src_real: str, dst_real: str
+) -> Tuple[bool, Optional[str]]:
+    """Return (changed, new_target); new_target=None means unlink unsafe symlink."""
+    resolved = os.path.realpath(raw_target if os.path.isabs(raw_target) else os.path.join(link_dir, raw_target))
+    if _is_within(resolved, src_real) and not _is_within(resolved, dst_real):
+        rel_in_src = os.path.relpath(resolved, src_real)
+        candidate = os.path.join(dst_real, rel_in_src)
+        if os.path.lexists(candidate):
+            return True, os.path.relpath(candidate, dst_link_dir)
+        return True, None
+    return False, raw_target
+
+
+def _darwin_clonefile(src: str, dst: str, flags: int) -> int:
+    assert _DARWIN_LIBC is not None
+    ctypes.set_errno(0)
+    rc = _DARWIN_LIBC.clonefile(os.fsencode(src), os.fsencode(dst), flags)
+    return 0 if rc == 0 else ctypes.get_errno()
+
+
+def _darwin_clone_tree_cow(src_dir: str, dst_dir: str, src_real: str, dst_real: str) -> None:
+    st_dir = os.lstat(src_dir)
+    os.mkdir(dst_dir, stat.S_IMODE(st_dir.st_mode) | 0o700)
+    try:
+        with os.scandir(src_dir) as it:
+            for entry in it:
+                s_p = entry.path
+                d_p = os.path.join(dst_dir, entry.name)
+                est = os.lstat(s_p)
+                if stat.S_ISLNK(est.st_mode):
+                    _, new_target = _safe_symlink_target(src_dir, dst_dir, os.readlink(s_p), src_real, dst_real)
+                    if new_target is not None:
+                        os.symlink(new_target, d_p)
+                elif stat.S_ISDIR(est.st_mode):
+                    _darwin_clone_tree_cow(s_p, d_p, src_real, dst_real)
+                elif stat.S_ISREG(est.st_mode):
+                    err = _darwin_clonefile(s_p, d_p, CLONE_NOFOLLOW)
+                    if err != 0:
+                        raise OSError(err, os.strerror(err), s_p)
+        try:
+            os.chmod(dst_dir, stat.S_IMODE(st_dir.st_mode))
+        except OSError:
+            pass
+    except BaseException:
+        shutil.rmtree(dst_dir, ignore_errors=True)
+        raise
+
+
+def _remove_path(path: str) -> None:
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    elif os.path.lexists(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def cow_clone_entry(src_path: str, dst_path: str, is_dir: bool, src_real: str, dst_real: str) -> Optional[str]:
+    """Clone src_path to dst_path using strict CoW; return error message or None."""
+    if sys.platform == "darwin":
+        err = _darwin_clonefile(src_path, dst_path, 0 if is_dir else CLONE_NOFOLLOW)
+        if err != 0:
+            if is_dir and err not in (errno.EXDEV, errno.ENOTSUP, errno.EEXIST, errno.ENOSPC, errno.EROFS):
+                shutil.rmtree(dst_path, ignore_errors=True)
+                try:
+                    _darwin_clone_tree_cow(src_path, dst_path, src_real, dst_real)
+                except OSError as exc:
+                    return exc.strerror or str(exc)
+            else:
+                return os.strerror(err)
+        return None
+
+    if sys.platform.startswith("linux"):
+        res = subprocess.run(
+            ["cp", "--reflink=always", "-a", "--no-dereference", src_path, dst_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        if res.returncode != 0:
+            _remove_path(dst_path)
+            msg = res.stderr.decode(errors="replace").strip()
+            return msg or f"cp --reflink=always exited {res.returncode}"
+        return None
+
+    return "unsupported OS"
+
+
+def sanitize_cloned_symlinks(dst_dir: str, src_real: str, dst_real: str) -> int:
+    fixed = 0
+    stack = [dst_dir]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        raw_target = os.readlink(entry.path)
+                        changed, new_target = _safe_symlink_target(cur, cur, raw_target, src_real, dst_real)
+                        if changed:
+                            os.unlink(entry.path)
+                            if new_target is not None:
+                                os.symlink(new_target, entry.path)
+                            fixed += 1
+                    elif entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            pass
+    return fixed
+
+
+def select_candidates(
+    real_git: str, src_real: str, dst_real: str, cfg: Config
+) -> Tuple[List[Tuple[str, str, str, str, os.stat_result]], List[str]]:
+    raw_rels: List[str] = []
+    seen: Set[str] = set()
+    for rel in git_ls_others(real_git, src_real, ignored=True) + git_ls_others(real_git, src_real, ignored=False):
+        if rel not in seen:
+            seen.add(rel)
+            raw_rels.append(rel)
+
+    raw_rels.sort(key=lambda r: (r.count("/"), r))
+    prelim: List[Tuple[str, str, str, str, os.stat_result]] = []
+    notable_skips: List[str] = []
+    skipped_dirs: Set[str] = set()
+    checked_parent_cache: Dict[str, Optional[str]] = {}
+
+    for rel in raw_rels:
+        parts = rel.split("/")
+        if any(rel.startswith(sd + "/") or rel == sd for sd in skipped_dirs):
+            continue
+
+        denied_hit = next(((idx, p) for idx, p in enumerate(parts) if matches_any(p, cfg.deny_names)), None)
+        if denied_hit is not None:
+            idx, denied = denied_hit
+            denied_rel = "/".join(parts[: idx + 1])
+            if is_notable_skip(denied) and denied_rel not in notable_skips:
+                notable_skips.append(denied_rel)
+            skipped_dirs.add(denied_rel)
+            continue
+
+        src_path = os.path.join(src_real, rel)
+        dst_path = os.path.join(dst_real, rel)
+        src_cand_real = os.path.realpath(src_path)
+        if _is_within(dst_real, src_cand_real) or _is_within(src_cand_real, dst_real):
+            continue
+        try:
+            st = os.lstat(src_path)
+        except OSError:
+            continue
+
+        if stat.S_ISLNK(st.st_mode) or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            continue
+
+        is_dir = stat.S_ISDIR(st.st_mode)
+        name = parts[-1]
+        kind: Optional[str] = None
+
+        if not is_dir and matches_any(name, cfg.env_include) and not matches_any(name, cfg.env_exclude):
+            kind = "env"
+        elif matches_any(name, cfg.cache_names) or any(
+            rel == sp or rel.endswith("/" + sp) for sp in cfg.cache_subpaths
+        ):
+            kind = "cache"
+        elif len(parts) >= 2:
+            parent_rel = "/".join(parts[:-1])
+            parent_name = parts[-2]
+            if (
+                matches_any(parent_name, cfg.cache_names)
+                or any(parent_rel == sp or parent_rel.endswith("/" + sp) for sp in cfg.cache_subpaths)
+            ) and os.path.isdir(os.path.join(dst_real, parent_rel)):
+                if parent_rel not in checked_parent_cache:
+                    checked_parent_cache[parent_rel] = detect_danger_marker(
+                        os.path.join(src_real, parent_rel), cfg.danger_markers
+                    )
+                marker = checked_parent_cache[parent_rel]
+                if marker is not None:
+                    msg = f"{parent_rel} ({marker})"
+                    if msg not in notable_skips:
+                        notable_skips.append(msg)
+                    skipped_dirs.add(parent_rel)
+                    continue
+                kind = "cache"
+
+        if kind is None:
+            if is_dir and matches_any(name, cfg.env_include):
+                marker = detect_danger_marker(src_path, cfg.danger_markers)
+                if marker:
+                    notable_skips.append(f"{rel} ({marker})")
+            continue
+
+        if os.path.lexists(dst_path) or not os.path.isdir(os.path.dirname(dst_path)):
+            continue
+
+        if is_dir:
+            marker = detect_danger_marker(src_path, cfg.danger_markers)
+            if marker is not None:
+                notable_skips.append(f"{rel} ({marker})")
+                skipped_dirs.add(rel)
+                continue
+
+        prelim.append((rel, kind, src_path, dst_path, st))
+
+    if not prelim:
+        return [], notable_skips
+
+    tracked = tracked_subpaths(real_git, src_real, [item[0] for item in prelim])
+    approved: List[Tuple[str, str, str, str, os.stat_result]] = []
+    approved_dirs: List[str] = []
+
+    for rel, kind, src_path, dst_path, st in prelim:
+        if any(rel.startswith(ad + "/") for ad in approved_dirs):
+            continue
+        if any(t == rel or t.startswith(rel + "/") for t in tracked):
+            continue
+        approved.append((rel, kind, src_path, dst_path, st))
+        if stat.S_ISDIR(st.st_mode):
+            approved_dirs.append(rel)
+
+    return approved, notable_skips
+
+
+def write_event_log(cfg: Config, line: str) -> None:
+    if not cfg.log_file:
+        return
+    try:
+        os.makedirs(os.path.dirname(cfg.log_file), exist_ok=True)
+        with open(cfg.log_file, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+    except OSError:
+        pass
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: git-worktree-cow <real-git> [git-args...]", file=sys.stderr)
+        return 2
+
+    real_git = sys.argv[1]
+    argv = sys.argv[2:]
+    parsed = parse_git_invocation(argv)
+
+    rc = subprocess.run([real_git, *argv]).returncode
+    if rc != 0:
+        return rc
+    if not parsed.is_worktree_add or parsed.is_help or parsed.no_checkout or parsed.is_orphan or not parsed.dst_arg:
+        return 0
+
+    cfg = load_config()
+    pair = resolve_worktrees(real_git, parsed)
+    if not pair:
+        return 0
+    src_real, dst_real = pair
+    can_cow = can_cow_between(src_real, dst_real)
+
+    t0 = time.perf_counter()
+    approved, notable_skips = select_candidates(real_git, src_real, dst_real, cfg)
+    if not approved and not notable_skips:
+        return 0
+
+    cloned: List[str] = []
+    copied_cross: List[str] = []
+    nocow_skipped: List[str] = []
+    errors: List[str] = []
+
+    for rel, kind, src_path, dst_path, st in approved:
+        is_dir = stat.S_ISDIR(st.st_mode)
+        if not can_cow:
+            if kind == "env" and cfg.copy_env_cross_volume and st.st_size <= cfg.cross_volume_env_max_bytes:
+                try:
+                    shutil.copy2(src_path, dst_path)
+                    copied_cross.append(rel)
+                except OSError as exc:
+                    errors.append(f"{rel}: {exc.strerror or exc}")
+            else:
+                nocow_skipped.append(rel)
+            continue
+
+        err_msg = cow_clone_entry(src_path, dst_path, is_dir, src_real, dst_real)
+        if err_msg is not None:
+            errors.append(f"{rel}: {err_msg}")
+            continue
+
+        if is_dir and cfg.sanitize_symlinks:
+            sanitize_cloned_symlinks(dst_path, src_real, dst_real)
+        cloned.append(rel)
+
+    elapsed = time.perf_counter() - t0
+    parts: List[str] = []
+    if cloned:
+        parts.append(f"CoW cloned {', '.join(cloned)} ({elapsed:.2f}s)")
+    if copied_cross:
+        parts.append(f"copied env {', '.join(copied_cross)}")
+    if nocow_skipped:
+        parts.append(f"skipped (no-CoW/cross-fs): {', '.join(nocow_skipped)}")
+    if notable_skips:
+        parts.append(f"skipped unsafe: {', '.join(notable_skips)}")
+    if errors:
+        parts.append(f"errors: {', '.join(errors)}")
+
+    if parts:
+        summary = "; ".join(parts)
+        write_event_log(cfg, f"src={src_real} dst={dst_real} {summary}")
+        if not parsed.quiet and not cfg.quiet:
+            print(f"[git-worktree-cow] {summary}", file=sys.stderr)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

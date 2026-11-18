@@ -1,0 +1,92 @@
+#!/bin/sh
+# git-worktree-cow PATH shim: fast-paths non-`worktree add` calls directly to real git.
+
+REAL_GIT=""
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  [ -z "$dir" ] && dir="."
+  if [ -x "$dir/git" ] && [ ! -d "$dir/git" ]; then
+    if [ "$dir/git" = "$0" ] || [ "$dir/git" -ef "$0" ] 2>/dev/null; then
+      continue
+    fi
+    REAL_GIT="$dir/git"
+    break
+  fi
+done
+IFS=$old_ifs
+
+if [ -z "$REAL_GIT" ]; then
+  for cand in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do
+    if [ -x "$cand" ] && [ ! -d "$cand" ] && [ "$cand" != "$0" ] && [ ! "$cand" -ef "$0" ] 2>/dev/null; then
+      REAL_GIT="$cand"
+      break
+    fi
+  done
+fi
+
+if [ -z "$REAL_GIT" ]; then
+  echo "git wrapper: real git executable not found" >&2
+  exit 127
+fi
+
+if [ "${GIT_WORKTREE_COW_DISABLE:-0}" = "1" ] || [ "${GIT_WORKTREE_COW_INTERNAL:-0}" = "1" ]; then
+  exec "$REAL_GIT" "$@"
+fi
+
+case "$*" in
+  *worktree*) ;;
+  *) exec "$REAL_GIT" "$@" ;;
+esac
+
+expect_val=0
+cmd=""
+wt_sub=""
+for arg in "$@"; do
+  if [ "$expect_val" -eq 1 ]; then
+    expect_val=0
+    continue
+  fi
+  if [ -z "$cmd" ]; then
+    case "$arg" in
+      -C|-c|--git-dir|--work-tree|--namespace|--config-env)
+        expect_val=1
+        ;;
+      --git-dir=*|--work-tree=*|--namespace=*|--config-env=*|--exec-path=*)
+        ;;
+      -p|--paginate|-P|--no-pager|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--exec-path|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-literal-pathspecs)
+        ;;
+      -*)
+        exec "$REAL_GIT" "$@"
+        ;;
+      *)
+        cmd="$arg"
+        [ "$cmd" = "worktree" ] || exec "$REAL_GIT" "$@"
+        ;;
+    esac
+  else
+    case "$arg" in
+      -*)
+        exec "$REAL_GIT" "$@"
+        ;;
+      *)
+        wt_sub="$arg"
+        break
+        ;;
+    esac
+  fi
+done
+
+script_dir=${0%/*}
+HELPER=""
+if [ "$script_dir" != "$0" ] && [ -x "$script_dir/../libexec/git-worktree-cow" ]; then
+  HELPER="$script_dir/../libexec/git-worktree-cow"
+elif [ -n "${HOME:-}" ] && [ -x "$HOME/.local/libexec/git-worktree-cow" ]; then
+  HELPER="$HOME/.local/libexec/git-worktree-cow"
+fi
+
+if [ "$cmd" = "worktree" ] && [ "$wt_sub" = "add" ] && [ -n "$HELPER" ]; then
+  exec "$HELPER" "$REAL_GIT" "$@"
+fi
+
+exec "$REAL_GIT" "$@"

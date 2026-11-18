@@ -40,7 +40,7 @@
 安装或更新工作流：读取 https://github.com/shiguangwl/Loom-Workflow 的 INSTALL.md 并照做。
 ```
 
-Agent 比对两边的 `.workflow/VERSION`：没装过就安装，版本落后就更新，已是最新且清单与磁盘一致就直说；缺清单或清单与磁盘不一致时会补齐安装状态。更新会保留宿主自己加的 `AGENTS.md` / Claude 入口内容和任务数据，只更新指定的运行文件与技能路径。`INSTALL.md`、`README.md`、`skills-lock.json` 是源仓库开发资产，安装只读取它们，不复制或覆盖宿主同名文件；宿主的 `.workflow/installed-files.json` 记录可安全清理的单个文件/链接。安装后不记录来源、不关联本仓库，下次更新再发一次这句即可。
+Agent 比对两边的 `.workflow/VERSION`：没装过就安装，版本落后就更新，已是最新且清单与磁盘一致就直说；缺清单或清单与磁盘不一致时会补齐安装状态。更新会保留宿主自己加的 `AGENTS.md` / Claude 入口内容和任务数据，只更新指定的运行文件与技能路径。`INSTALL.md`、`README.md`、`skills-lock.json`、`extras/` 是源仓库资产，安装只读取它们，不复制或覆盖宿主同名文件；若检测到当前为支持 CoW 的系统（macOS APFS 或 Linux Btrfs/XFS reflink）且本机尚未配置 `git worktree add` 写时复制缓存复用，会在收尾前询问一次是否启用（装入用户级 `~/.local/`，不动宿主文件）。宿主的 `.workflow/installed-files.json` 记录可安全清理的单个文件/链接。安装后不记录来源、不关联本仓库，下次更新再发一次这句即可。
 
 ### 前置依赖
 
@@ -209,6 +209,7 @@ flowchart TD
 ├── README.md                 # 源仓库资产：项目说明，不复制到宿主
 ├── INSTALL.md                # 源仓库资产：交由 Agent 执行的安装与更新规范，不复制到宿主
 ├── skills-lock.json          # 源仓库资产：维护 Loom 自身依赖，不覆盖宿主同名锁文件
+├── extras/worktree-cow/      # 源仓库资产：可选的本机 Git Worktree CoW 缓存复用垫片与安装脚本，不复制到宿主
 ├── .backlog/                 # 任务状态中枢：Backlog.md 本地任务库，只通过 CLI 读写；任务卡不进 git，只跟踪 config.yml
 │   └── config.yml            # 任务配置（项目名、状态集：To Do / Done 等）
 ├── .agents/skills/           # 赋能技能库
@@ -289,5 +290,5 @@ Why
 
 - **Type 类型**：`feat` / `fix` / `refactor` / `docs` / `test` / `chore` / `perf` / `style` / `build` / `ci`
 - **版本号**：修改 `INSTALL.md` 清单内的文件时，同步提升 `.workflow/VERSION`（语义化版本），否则已安装的项目会被判定为已是最新。
-- **验证**：运行 `python3 tests/test_integrate.py`；回归测试需要 Git、Backlog.md CLI 和 Python 3，在临时仓库中验证合入流程。
+- **验证**：运行 `python3 -m unittest discover -s tests`（覆盖 `tests/test_integrate.py` 合入回归与 `tests/test_worktree_cow.py` CoW 安装及隔离测试）；需要 Git、Backlog.md CLI 和 Python 3。
 - **规则优先级**：项目级规则与协作约定统一汇总于仓库根目录的 `AGENTS.md`，所有进入此流程的 Agent 均需严格遵守。
