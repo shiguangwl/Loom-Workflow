@@ -1,9 +1,9 @@
 ---
 name: review-changes
-description: Review the current session's commits or a user-specified scope.
+description: 评审当前会话的提交或用户指定的变更范围。
 disable-model-invocation: true
 ---
 
-- Review the current session's commits unless the user specifies a different scope. Ask if the scope is unclear.
-- Unless the user specifies otherwise, prefer another review skill already available in the current environment.
-- Report findings without making changes unless requested.
+- 默认评审当前会话的提交，除非用户指定了其它范围；范围不明确时先询问。
+- 除非用户另有指定，优先调用当前环境已有的评审技能。
+- 仅汇报评审发现，未经要求不直接修改代码。

@@ -1,5 +1,5 @@
 interface:
   display_name: "Review Changes"
-  short_description: "Review session commits or a user-specified scope"
+  short_description: "评审本会话提交或用户指定的变更范围"
 policy:
   allow_implicit_invocation: false
