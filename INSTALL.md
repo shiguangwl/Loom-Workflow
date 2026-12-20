@@ -14,7 +14,9 @@
    - 若 `code-optimize` 或 `review-changes` 有冲突或未通过核对，合并时只略过对应技能的触发规则，避免误调用宿主同名技能。
    - 合并后如有旧版 `design-doc`，按下方规则清理。
 4. **同步入口**：确保根 `CLAUDE.md` 首行为 `@AGENTS.md`、`.claude/CLAUDE.md` 首行为 `@../AGENTS.md`，保留宿主已有其它内容。
-5. **本机 Worktree CoW 缓存复用（可选）**：删除临时源目录前执行 `sh <源目录>/extras/worktree-cow/install.sh --check <宿主根目录>`。仅当输出 `status=eligible` 且可交互时，询问是否启用本机 `git worktree add` 无感知 CoW 缓存复用（仅装入 `~/.local/` 与 `~/.config/git-worktree-cow/`，不动宿主文件）：确认则执行 `--install <宿主根目录>`，拒绝则执行 `--decline`；其它状态或非交互环境静默跳过。
+5. **本机 Worktree CoW 缓存复用（可选）**。执行 `sh <源目录>/extras/worktree-cow/install.sh --check <宿主根目录>`。仅在输出 `status=eligible` 且可交互时询问是否启用，其他情况跳过。
+   - 询问时说明，安装会创建用户级 Git 包装脚本 `~/.local/bin/git`，必要时修改 Shell 启动文件以调整 `PATH`。使用该入口的仓库在执行 `git worktree add` 时会复用依赖、缓存和匹配的环境文件。默认配置下，即使无法使用 CoW，也可能复制不超过 1 MiB 的 `.env` 等环境文件。
+   - 说明拒绝会在本机记录选择，后续安装将跳过询问。确认后用同一脚本执行 `--install <宿主根目录>`，拒绝则执行 `--decline`。
 6. **收尾**：删除临时克隆目录；不复制 `INSTALL.md`、`README.md`、`extras/`、`tests/`，不改动宿主业务代码、`docs/` 或 git remote；未经要求不提交。完成后简述更新的文件及 CoW 配置结果。
 
 ## 清理旧版 `design-doc`

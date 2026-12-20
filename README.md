@@ -10,7 +10,7 @@ Loom 是一套精简的 AI 协作约定和技能集。项目文档与提交历�
   - [`project-docs`](.agents/skills/project-docs/SKILL.md) 记录决策与经验，让文档随项目演进。
   - [`code-optimize`](.agents/skills/code-optimize/SKILL.md) 优化代码、架构、性能与工程环境。
   - [`review-changes`](.agents/skills/review-changes/SKILL.md) 只读评审变更，核对需求、实际行为、验证覆盖和文档说明。
-- **本机 Worktree CoW 加速**（`extras/worktree-cow/`，可选）：在 macOS APFS / Linux reflink 上为 `git worktree add` 透明复用依赖与构建缓存，仅装入用户目录 `~/.local/`，不侵入宿主项目。
+- **[Worktree CoW 加速](extras/worktree-cow/)**（可选）让 `git worktree add` 在支持写时复制的文件系统上复用依赖和构建缓存。启用后对当前用户的多个仓库生效，默认也会复用匹配的 `.env` 等环境文件。
 
 ## 典型用法
 
