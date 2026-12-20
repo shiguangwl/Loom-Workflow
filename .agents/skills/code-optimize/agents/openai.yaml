@@ -1,0 +1,3 @@
+interface:
+  display_name: "Code Optimize"
+  short_description: "自主优化架构与性能，把反复需要的调试和验收步骤做成可复用的工具与检查"
