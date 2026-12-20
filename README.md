@@ -1,21 +1,22 @@
 # Loom Workflow
 
-面向强模型时代的极简 AI 协作规范与核心技能集：把执行与编排交给模型和 harness，只守住最稀缺的长期资产——**全局设计文档**与**干净的提交历史**。
+Loom 是一套精简的 AI 协作约定和技能集。项目文档与提交历史保留设计依据。
 
 ## 包含内容
 
-- **[AGENTS.md](AGENTS.md)**：常驻协作约定——`docs/` 文档规范与 Git 提交约束。
-- **3 个按需技能**（`.agents/skills/`，软链至 `.claude/skills/`）：
-  - `grilling`：方向或方案未定时，按决策树逐轮追问厘清思路。
-  - `design-doc`：讨论收敛后，提炼全局设计文档至 `docs/01.<主题>.md` 并同步 `docs/README.md`（手动触发）。
-  - `review-changes`：按需评审当前会话提交或指定范围的变更（手动触发）。
+- **[AGENTS.md](AGENTS.md)** 约定文档维护与 Git 提交方式。
+- **3 个技能**存放在 `.agents/skills/`，Claude 通过 `.claude/skills/` 下的软链共用。
+  - [`grilling`](.agents/skills/grilling/SKILL.md) 逐轮推敲方案，明确关键取舍。
+  - [`project-docs`](.agents/skills/project-docs/SKILL.md) 记录决策与经验，让文档随项目演进。
+  - [`review-changes`](.agents/skills/review-changes/SKILL.md) 手动评审本次会话的提交或指定范围。
 - **本机 Worktree CoW 加速**（`extras/worktree-cow/`，可选）：在 macOS APFS / Linux reflink 上为 `git worktree add` 透明复用依赖与构建缓存，仅装入用户目录 `~/.local/`，不侵入宿主项目。
 
 ## 典型用法
 
-1. **讨论收敛**：方向未定时用 `/grilling`（Codex 用 `$grilling`）多轮深挖。
-2. **沉淀文档**：方向敲定后用 `/design-doc` 落盘到 `docs/`，维护 `docs/README.md` 作为全局导读；文档站稳全局架构与产品层，不写偏实施面的代码细节。
-3. **交付与评审**：日常直接对齐 `docs/` 开发并按规范提交（复杂需求如需实施文档，在独立会话基于 `docs/` 临时产出至 `docs/plan`）；按需用 `/review-changes` 集中评审。
+1. 用 `/grilling`（Codex 用 `$grilling`）逐项推敲方案。
+2. 用 `/project-docs`（Codex 用 `$project-docs`）把结论融入已有文档，标明哪些设计尚未落地。仍在探索的方案可单独保留为预案。
+3. 开发前从项目导读查阅相关设计。复杂任务可在当前会话或新会话中编写临时实施计划。交付时核对相关文档，按需更新并保留长期有效的经验。
+4. 用 `/review-changes`（Codex 用 `$review-changes`）手动评审本次会话的提交，也可指定其他范围。
 
 ## 安装或更新
 

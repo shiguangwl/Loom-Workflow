@@ -1,5 +1,0 @@
-interface:
-  display_name: "Design Doc"
-  short_description: "将讨论沉淀为 docs/ 全局设计文档并更新 docs/README.md"
-policy:
-  allow_implicit_invocation: false
