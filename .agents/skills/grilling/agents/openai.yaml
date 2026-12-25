@@ -1,3 +1,3 @@
 interface:
   display_name: "Grilling"
-  short_description: "通过逐轮追问和反例检验，澄清方案的关键假设与未决取舍"
+  short_description: "Stress-test thinking a round of questions at a time"
