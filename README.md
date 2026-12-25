@@ -4,20 +4,18 @@ Loom 是一套精简的 AI 协作约定和技能集。项目文档与提交历�
 
 ## 包含内容
 
-- **[AGENTS.md](AGENTS.md)** 约定自主决策范围、工程验证、文档维护与 Git 提交方式。
-- **4 个技能**存放在 `.agents/skills/`，Claude 通过 `.claude/skills/` 下的软链共用。
+- **[AGENTS.md](AGENTS.md)** 约定工程与验证、文档维护与 Git 提交方式。
+- **3 个技能**存放在 `.agents/skills/`，Claude 通过 `.claude/skills/` 下的软链共用。
   - [`grilling`](.agents/skills/grilling/SKILL.md) 逐轮推敲方案，明确关键取舍。
-  - [`project-docs`](.agents/skills/project-docs/SKILL.md) 梳理项目架构与核心业务逻辑，记录关键设计、决策和工程经验，让文档随项目演进。
   - [`code-optimize`](.agents/skills/code-optimize/SKILL.md) 优化代码、架构、性能与工程环境。
   - [`review-changes`](.agents/skills/review-changes/SKILL.md) 只读评审变更，核对需求、实际行为、验证覆盖和文档说明。
 - **[Worktree CoW 加速](extras/worktree-cow/)**（可选）让 `git worktree add` 在支持写时复制的文件系统上复用依赖和构建缓存。启用后对当前用户的多个仓库生效，默认也会复用匹配的 `.env` 等环境文件。
 
 ## 典型用法
 
-1. 接手或整理已有项目时，可用 `/project-docs`（Codex 用 `$project-docs`）先将整体架构与核心业务逻辑沉淀为文档，建立全局认知。
-2. 规划新方案时，用 `/grilling`（Codex 用 `$grilling`）逐项推敲关键取舍。纯讨论以总结共识收尾；若已约定「定下来就做」，关键取舍明确后直接实施。
-3. 用 `/project-docs` 把确定的设计与决策融入项目文档，标明尚未落地的部分，仍在探索的方案可单独保留为预案；开发前从项目导读查阅设计，复杂任务可编写临时实施计划，交付时核对并更新相关文档。
-4. 普通低风险改动默认只做定向验证。高风险改动和复杂重构会在交付前主动评审，例如调整公共接口或变更旧数据的读取方式。
+1. 规划新方案时，用 `/grilling`（Codex 用 `$grilling`）逐项推敲关键取舍。纯讨论以总结共识收尾；若已约定「定下来就做」，关键取舍明确后直接实施。
+2. 需要编写项目文档或实施计划时直接提出即可，Agent 会按 [AGENTS.md](AGENTS.md) 的文档约定写入 `docs/` 或 `docs/plans/`，并在 `AGENTS.md` 独立章节维护文档索引。
+3. 高风险改动和复杂重构会在交付前主动评审，例如调整公共接口或变更旧数据的读取方式。
 
 随时可以说「帮我看看这次改动有没有问题」，或直接调用 `/review-changes`（Codex 用 `$review-changes`）。默认评审本次任务的已提交和未提交改动，包括未跟踪的新文件。也可指定范围，例如「只评审暂存区」。
 
